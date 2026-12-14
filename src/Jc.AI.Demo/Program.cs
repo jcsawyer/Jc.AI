@@ -51,12 +51,35 @@ try
             int.TryParse(xorSeedText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var xorSeed):
             XorDemo.Run(xorSeed);
             return 0;
+        case ["bpe"]:
+            BpeDemo.TrainAndRun(BpeDemo.DefaultText, BpeTokenizer.MaxMerges);
+            return 0;
+        case ["bpe", var bpeInput] when bpeInput != "load" && !bpeInput.StartsWith("--", StringComparison.Ordinal):
+            BpeDemo.TrainAndRun(bpeInput, BpeTokenizer.MaxMerges);
+            return 0;
+        case ["bpe", "--merges", var mergeText] when
+            int.TryParse(mergeText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var mergeCount) &&
+            mergeCount >= 0 && mergeCount <= BpeTokenizer.MaxMerges:
+            BpeDemo.TrainAndRun(BpeDemo.DefaultText, mergeCount);
+            return 0;
+        case ["bpe", var mergeInput, "--merges", var budgetText] when
+            mergeInput != "load" &&
+            int.TryParse(budgetText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var budget) &&
+            budget >= 0 && budget <= BpeTokenizer.MaxMerges:
+            BpeDemo.TrainAndRun(mergeInput, budget);
+            return 0;
+        case ["bpe", "load", var modelPath]:
+            BpeDemo.LoadAndRun(modelPath, BpeDemo.DefaultText);
+            return 0;
+        case ["bpe", "load", var inputPath, var loadInput]:
+            BpeDemo.LoadAndRun(inputPath, loadInput);
+            return 0;
         default:
             Console.Error.WriteLine("Invalid command or arguments. Use 'help' for usage information.");
             return 1;
     }
 }
-catch (Exception ex) when (ex is IOException or InvalidOperationException)
+catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
 {
     Console.Error.WriteLine($"Error: {ex.Message}");
     return 1;
@@ -76,6 +99,10 @@ static void PrintHelp()
                                       Count pairs, score, and generate text
     dotnet run -- neuron [--rate R]    Train one linear neuron (default rate: 0.1)
     dotnet run -- xor [--seed N]       Fit XOR with a 2-4-1 network (default seed: 42)
+    dotnet run -- bpe ["TEXT"] [--merges N]
+                                      Learn 0..64 merges; save artifacts/bpe.json
+    dotnet run -- bpe load PATH ["TEXT"]
+                                      Encode with saved rules, without training
 
     Bigram defaults: prompt "Mira", seed 42, 120 new characters.
     Counts come from facts.txt; validation.txt is scored separately.
