@@ -39,8 +39,8 @@ internal static class BpeDemo
 
         Directory.CreateDirectory("artifacts");
         const string path = "artifacts/bpe.json";
-        tokenizer.Save(path);
-        var loaded = BpeTokenizer.Load(path);
+        BpeTokenizerSerializer.Save(tokenizer, path);
+        var loaded = BpeTokenizerSerializer.Load(path);
         if (!loaded.Encode(input).SequenceEqual(inputIds))
         {
             throw new InvalidOperationException("Reloaded BPE rules changed token IDs.");
@@ -52,7 +52,7 @@ internal static class BpeDemo
 
     public static void LoadAndRun(string path, string input)
     {
-        var tokenizer = BpeTokenizer.Load(path);
+        var tokenizer = BpeTokenizerSerializer.Load(path);
         Console.WriteLine($"Loaded: {path}; vocabulary: {tokenizer.VocabularySize} IDs");
         PrintSample(input, tokenizer);
     }

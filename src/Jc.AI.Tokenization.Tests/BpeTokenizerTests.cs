@@ -94,7 +94,7 @@ public class BpeTokenizerTests
         var first = BpeTokenizer.Train(facts);
         var second = BpeTokenizer.Train(facts);
 
-        Assert.That(first.ToJson(), Is.EqualTo(second.ToJson()));
+        Assert.That(BpeTokenizerSerializer.ToJson(first), Is.EqualTo(BpeTokenizerSerializer.ToJson(second)));
     }
 
     [Test]
@@ -102,7 +102,7 @@ public class BpeTokenizerTests
     {
         var facts = ReadFacts();
         var tokenizer = BpeTokenizer.Train(facts);
-        var before = tokenizer.ToJson();
+        var before = BpeTokenizerSerializer.ToJson(tokenizer);
 
         using (Assert.EnterMultipleScope())
         {
@@ -113,7 +113,7 @@ public class BpeTokenizerTests
                 Assert.That(ids, Does.Not.Contain(BpeTokenizer.EndToken));
             }
 
-            Assert.That(tokenizer.ToJson(), Is.EqualTo(before));
+            Assert.That(BpeTokenizerSerializer.ToJson(tokenizer), Is.EqualTo(before));
         }
     }
 
@@ -129,6 +129,46 @@ public class BpeTokenizerTests
     }
 
     [Test]
+    public void ToJson_WritesCompactVersionedSchemaWithSpecialTokens()
+    {
+        var toy = BpeTokenizer.Train("abab", 2);
+
+        using var document = JsonDocument.Parse(BpeTokenizerSerializer.ToJson(toy));
+        var root = document.RootElement;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(root.GetProperty("version").GetInt32(), Is.EqualTo(1));
+            Assert.That(root.GetProperty("specialTokens").GetProperty(BpeTokenizer.EndTokenText).GetInt32(),
+                Is.EqualTo(BpeTokenizer.EndToken));
+            var merges = root.GetProperty("merges");
+            Assert.That(merges.GetArrayLength(), Is.EqualTo(2));
+            Assert.That(merges[0].EnumerateArray().Select(e => e.GetInt32()).ToArray(), Is.EqualTo([97, 98]));
+            Assert.That(merges[1].EnumerateArray().Select(e => e.GetInt32()).ToArray(), Is.EqualTo([257, 257]));
+        }
+    }
+
+    [Test]
+    public void WriteToAndReadFromStream_RoundTripsRulesAndEncoding()
+    {
+        var facts = ReadFacts();
+        var tokenizer = BpeTokenizer.Train(facts);
+        using var stream = new MemoryStream();
+
+        BpeTokenizerSerializer.WriteTo(tokenizer, stream);
+        stream.Position = 0;
+        var loaded = BpeTokenizerSerializer.ReadFrom(stream);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(loaded.Merges.Select(m => (m.Left, m.Right)),
+                Is.EqualTo(tokenizer.Merges.Select(m => (m.Left, m.Right))));
+            Assert.That(loaded.Merges.All(m => m.Count is null), Is.True);
+            Assert.That(loaded.Encode(facts), Is.EqualTo(tokenizer.Encode(facts)));
+        }
+    }
+
+    [Test]
     public void SaveAndLoad_PreservesRulesAndOverwritesWithoutTemporaryFiles()
     {
         var facts = ReadFacts();
@@ -141,12 +181,13 @@ public class BpeTokenizerTests
         try
         {
             var path = Path.Combine(directory, "bpe.json");
-            tokenizer.Save(path);
-            var loaded = BpeTokenizer.Load(path);
+            BpeTokenizerSerializer.Save(tokenizer, path);
+            var loaded = BpeTokenizerSerializer.Load(path);
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(loaded.Merges, Is.EqualTo(tokenizer.Merges));
+                Assert.That(loaded.Merges.Select(m => (m.Left, m.Right)),
+                    Is.EqualTo(tokenizer.Merges.Select(m => (m.Left, m.Right))));
                 foreach (var text in examples)
                 {
                     var loadedIds = loaded.Encode(text);
@@ -155,11 +196,11 @@ public class BpeTokenizerTests
                 }
             }
 
-            raw.Save(path);
+            BpeTokenizerSerializer.Save(raw, path);
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(BpeTokenizer.Load(path).Merges, Is.Empty);
+                Assert.That(BpeTokenizerSerializer.Load(path).Merges, Is.Empty);
                 Assert.That(Directory.GetFiles(directory), Has.Length.EqualTo(1));
             }
         }
@@ -199,8 +240,8 @@ public class BpeTokenizerTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.Throws<ArgumentException>(() => BpeTokenizer.Load(""));
-            Assert.Throws<ArgumentException>(() => raw.Save(""));
+            Assert.Throws<ArgumentException>(() => BpeTokenizerSerializer.Load(""));
+            Assert.Throws<ArgumentException>(() => BpeTokenizerSerializer.Save(raw, ""));
         }
     }
 
@@ -222,32 +263,38 @@ public class BpeTokenizerTests
     [TestCase("{")]
     [TestCase("null")]
     [TestCase("{}")]
-    [TestCase("""{"Version":2,"Merges":[]}""")]
-    [TestCase("""{"Version":1,"Merges":null}""")]
-    public void FromJson_MalformedEnvelopeOrVersion_Throws(string json)
+    [TestCase("""{"version":2,"specialTokens":{"<|end|>":256},"merges":[]}""")]
+    [TestCase("""{"version":1,"specialTokens":null,"merges":[]}""")]
+    [TestCase("""{"version":1,"specialTokens":{},"merges":[]}""")]
+    [TestCase("""{"version":1,"specialTokens":{"<|end|>":255},"merges":[]}""")]
+    [TestCase("""{"version":1,"specialTokens":{"<|end|>":256,"<|pad|>":257},"merges":[]}""")]
+    [TestCase("""{"version":1,"specialTokens":{"<|end|>":256},"merges":null}""")]
+    public void FromJson_MalformedEnvelopeOrSpecialTokens_Throws(string json)
     {
-        Assert.Throws<InvalidOperationException>(() => BpeTokenizer.FromJson(json));
+        Assert.Throws<InvalidOperationException>(() => BpeTokenizerSerializer.FromJson(json));
     }
 
-    [TestCase("""{"Version":1,"Merges":[null]}""")]
-    [TestCase("""{"Version":1,"Merges":[{"Left":257,"Right":97,"Count":1}]}""")]
-    [TestCase("""{"Version":1,"Merges":[{"Left":256,"Right":97,"Count":1}]}""")]
-    [TestCase("""{"Version":1,"Merges":[{"Left":97,"Right":98}]}""")]
-    [TestCase("""{"Version":1,"Merges":[{"Left":97,"Right":98,"Count":0}]}""")]
-    [TestCase("""{"Version":1,"Merges":[{"Left":97,"Right":98,"Count":1},{"Left":97,"Right":98,"Count":1}]}""")]
+    [TestCase("""{"version":1,"specialTokens":{"<|end|>":256},"merges":[null]}""")]
+    [TestCase("""{"version":1,"specialTokens":{"<|end|>":256},"merges":[[97]]}""")]
+    [TestCase("""{"version":1,"specialTokens":{"<|end|>":256},"merges":[[97,98,1]]}""")]
+    [TestCase("""{"version":1,"specialTokens":{"<|end|>":256},"merges":[[257,97]]}""")]
+    [TestCase("""{"version":1,"specialTokens":{"<|end|>":256},"merges":[[256,97]]}""")]
+    [TestCase("""{"version":1,"specialTokens":{"<|end|>":256},"merges":[[97,98],[97,98]]}""")]
     public void FromJson_InvalidMergeRules_Throws(string json)
     {
-        Assert.Throws<ArgumentException>(() => BpeTokenizer.FromJson(json));
+        Assert.Throws<ArgumentException>(() => BpeTokenizerSerializer.FromJson(json));
     }
 
     [Test]
     public void FromJson_OversizedExpandedToken_Throws()
     {
         var oversized = Enumerable.Range(0, 13)
-            .Select(i => new BpeTokenizer.Merge(i == 0 ? 97 : 256 + i, i == 0 ? 97 : 256 + i, 1))
+            .Select(i => new[] { i == 0 ? 97 : 256 + i, i == 0 ? 97 : 256 + i })
             .ToArray();
-        var json = JsonSerializer.Serialize(new BpeTokenizer.ModelFile(1, oversized));
+        var json = JsonSerializer.Serialize(
+            new BpeModelFile(1, new Dictionary<string, int> { [BpeTokenizer.EndTokenText] = BpeTokenizer.EndToken }, oversized),
+            BpeTokenizerJsonContext.Default.BpeModelFile);
 
-        Assert.Throws<ArgumentException>(() => BpeTokenizer.FromJson(json));
+        Assert.Throws<ArgumentException>(() => BpeTokenizerSerializer.FromJson(json));
     }
 }

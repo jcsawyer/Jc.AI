@@ -1,21 +1,20 @@
 using System.Text;
-using System.Text.Json;
 
 namespace Jc.AI.Tokenization;
 
 public sealed class BpeTokenizer : ITokenizer
 {
     public const int EndToken = 256;
+    public const string EndTokenText = "<|end|>";
     public const int MaxMerges = 64;
     private static readonly UTF8Encoding Utf8 = new(false, true);
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly List<byte[]> _pieces = new();
     internal IReadOnlyList<Merge> Merges { get; }
     public int VocabularySize => _pieces.Count;
 
-    internal sealed record Merge(int Left, int Right, int Count);
+    internal sealed record Merge(int Left, int Right, int? Count = null);
 
-    internal sealed record ModelFile(int Version, Merge[] Merges);
+    internal static BpeTokenizer FromMerges(Merge[] merges) => new(merges);
 
     private BpeTokenizer(Merge[] merges)
     {
@@ -33,7 +32,7 @@ public sealed class BpeTokenizer : ITokenizer
         var seen = new HashSet<(int, int)>();
         foreach (var merge in merges)
         {
-            if (merge is null || merge.Count <= 0 || !IsTextToken(merge.Left) || !IsTextToken(merge.Right) ||
+            if (merge is null || merge.Count is <= 0 || !IsTextToken(merge.Left) || !IsTextToken(merge.Right) ||
                 !seen.Add((merge.Left, merge.Right)))
             {
                 throw new ArgumentException(
@@ -100,58 +99,6 @@ public sealed class BpeTokenizer : ITokenizer
         {
             throw new InvalidOperationException("BPE token bytes do not form valid UTF-8 text.", error);
         }
-    }
-
-    public string ToJson() =>
-        JsonSerializer.Serialize(new ModelFile(1, [.. Merges]), JsonOptions);
-
-    public static BpeTokenizer FromJson(string json)
-    {
-        ModelFile? model;
-        try
-        {
-            model = JsonSerializer.Deserialize<ModelFile>(json);
-        }
-        catch (JsonException error)
-        {
-            throw new InvalidOperationException("Invalid BPE model JSON.", error);
-        }
-
-        if (model is null || model.Version != 1 || model.Merges is null)
-        {
-            throw new InvalidOperationException("Expected a version-1 BPE model with merge rules.");
-        }
-
-        return new BpeTokenizer(model.Merges);
-    }
-
-    public void Save(string path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            throw new ArgumentException("A BPE model path is required.", nameof(path));
-        }
-
-        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temporary, ToJson());
-            File.Move(temporary, path, overwrite: true);
-        }
-        finally
-        {
-            File.Delete(temporary);
-        }
-    }
-
-    public static BpeTokenizer Load(string path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            throw new ArgumentException("A BPE model path is required.", nameof(path));
-        }
-
-        return FromJson(File.ReadAllText(path));
     }
 
     public static BpeTokenizer Train(string trainingText, int maxMerges = MaxMerges)
